@@ -1,0 +1,16 @@
+﻿{
+  "Tasks": [
+      {
+        "TaskMethod": "Frends.Sql.SqlODBC.ExecuteQuery"
+      },
+      {
+        "TaskMethod": "Frends.Sql.SqlODBC.ExecuteProcedure"
+      },
+      {
+        "TaskMethod": "Frends.Sql.SqlODBC.BulkInsert"
+      },
+      {
+      "TaskMethod": "Frends.Sql.SqlODBC.BatchOperation"
+      }
+    ]
+}
