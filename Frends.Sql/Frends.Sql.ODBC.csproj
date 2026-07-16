@@ -6,7 +6,7 @@
 		<Company>HiQ Finland</Company>
 		<Authors>HiQ Finland</Authors>
 		<Description>FRENDS Sql tasks ODBC</Description>
-		<Version>1.0.80</Version>
+		<Version>1.0.85</Version>
 		<GeneratePackageOnBuild>true</GeneratePackageOnBuild>
 		<FileVersion>1.0.14</FileVersion>
 		<AssemblyVersion>1.0.14.0</AssemblyVersion>

@@ -147,64 +147,68 @@ namespace Frends.Sql
         /// <param name="input">Input parameters</param>
         /// <param name="options">Optional parameters with default values</param>
         /// <returns>Number of affected rows</returns>
-
-        public static async Task<int> BatchOperation(InputBatchOperation input, Options options, int batchSize, CancellationToken cancellationToken)
+        public static async Task<int> BatchOperation(
+    InputBatchOperation input,
+    Options options,
+    int batchSize,
+    CancellationToken cancellationToken)
         {
-            // Parse JSON input
-            var records = JsonConvert.DeserializeObject<List<Dictionary<string, object>>>(input.InputJson);
-
-            if (records == null || !records.Any())
+            var settings = new JsonSerializerSettings
             {
-                return 0; // Return 0 if input data is empty
-            }
+                DateParseHandling = DateParseHandling.None
+            };
+
+            var records = JsonConvert.DeserializeObject<List<Dictionary<string, object>>>(
+                input.InputJson,
+                settings);
+
+            if (records == null || records.Count == 0)
+                return 0;
 
             var totalAffectedRows = 0;
-            var batches = (int)Math.Ceiling((double)records.Count / batchSize);
+
+            var insertPart = input.Query.Substring(0, input.Query.IndexOf("VALUES", StringComparison.OrdinalIgnoreCase));
+
+            var start = insertPart.LastIndexOf('(');
+            var end = insertPart.LastIndexOf(')');
+
+            var columns = insertPart
+                .Substring(start + 1, end - start - 1)
+                .Split(',')
+                .Select(c => c.Trim().Trim('"'))
+                .ToList();
 
             using (var connection = new OdbcConnection(input.ConnectionString))
             {
                 await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
-                cancellationToken.ThrowIfCancellationRequested();
 
-                for (int batchIndex = 0; batchIndex < batches; batchIndex++)
+                foreach (var record in records)
                 {
-                    var currentBatch = records.Skip(batchIndex * batchSize).Take(batchSize).ToList();
-                    var insertQuery = new StringBuilder(input.Query);
-
-                    // Removing the VALUES part from the original query
-                    insertQuery.Length = insertQuery.ToString().LastIndexOf("VALUES");
-
-                    insertQuery.Append(" VALUES ");
-
-                    for (int i = 0; i < currentBatch.Count; i++)
-                    {
-                        var record = currentBatch[i];
-                        insertQuery.Append("(");
-
-                        foreach (var value in record.Values)
-                        {
-                            insertQuery.Append(value != null ? $"'{value.ToString().Replace("'", "''")}'" : "NULL");
-                            insertQuery.Append(",");
-                        }
-
-                        insertQuery.Append("CURRENT_DATE(), CURRENT_TIMESTAMP()");
-
-                        if (i < currentBatch.Count - 1)
-                        {
-                            insertQuery.Append("),");
-                        }
-                        else
-                        {
-                            insertQuery.Append(")");
-                        }
-                    }
+                    cancellationToken.ThrowIfCancellationRequested();
 
                     using (var command = connection.CreateCommand())
                     {
-                        command.CommandText = insertQuery.ToString();
+                        command.CommandText = input.Query;
                         command.CommandTimeout = options.CommandTimeoutSeconds;
 
-                        totalAffectedRows += await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+                        foreach (var column in columns)
+                        {
+                            var parameter = command.CreateParameter();
+
+                            if (record.TryGetValue(column, out var value))
+                            {
+                                parameter.Value = value ?? DBNull.Value;
+                            }
+                            else
+                            {
+                                parameter.Value = DBNull.Value;
+                            }
+
+                            command.Parameters.Add(parameter);
+                        }
+
+                        totalAffectedRows += await command.ExecuteNonQueryAsync(cancellationToken)
+                            .ConfigureAwait(false);
                     }
                 }
             }
