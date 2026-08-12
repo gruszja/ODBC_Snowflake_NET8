@@ -148,11 +148,14 @@ namespace Frends.Sql
         /// <param name="options">Optional parameters with default values</param>
         /// <returns>Number of affected rows</returns>
         public static async Task<int> BatchOperation(
-    InputBatchOperation input,
-    Options options,
-    int batchSize,
-    CancellationToken cancellationToken)
+            InputBatchOperation input,
+            Options options,
+            int batchSize,
+            CancellationToken cancellationToken)
         {
+            if (batchSize <= 0)
+                throw new ArgumentOutOfRangeException(nameof(batchSize), "Batch size must be greater than 0.");
+
             var settings = new JsonSerializerSettings
             {
                 DateParseHandling = DateParseHandling.None
@@ -165,12 +168,26 @@ namespace Frends.Sql
             if (records == null || records.Count == 0)
                 return 0;
 
-            var totalAffectedRows = 0;
+            var valuesIndex = input.Query.IndexOf(
+                "VALUES",
+                StringComparison.OrdinalIgnoreCase);
 
-            var insertPart = input.Query.Substring(0, input.Query.IndexOf("VALUES", StringComparison.OrdinalIgnoreCase));
+            if (valuesIndex < 0)
+                throw new ArgumentException(
+                    "Input query must contain a VALUES clause.",
+                    nameof(input.Query));
 
+            // Everything before VALUES
+            var insertPart = input.Query.Substring(0, valuesIndex);
+
+            // Extract column names from INSERT INTO (...).
             var start = insertPart.LastIndexOf('(');
             var end = insertPart.LastIndexOf(')');
+
+            if (start < 0 || end < start)
+                throw new ArgumentException(
+                    "Could not determine INSERT column list.",
+                    nameof(input.Query));
 
             var columns = insertPart
                 .Substring(start + 1, end - start - 1)
@@ -178,38 +195,74 @@ namespace Frends.Sql
                 .Select(c => c.Trim().Trim('"'))
                 .ToList();
 
+            if (columns.Count == 0)
+                throw new ArgumentException(
+                    "No INSERT columns were found.",
+                    nameof(input.Query));
+
+            var totalAffectedRows = 0;
+
             using (var connection = new OdbcConnection(input.ConnectionString))
             {
-                await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
+                await connection.OpenAsync(cancellationToken)
+                    .ConfigureAwait(false);
 
-                foreach (var record in records)
+                for (var batchStart = 0; batchStart < records.Count; batchStart += batchSize)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
 
+                    var currentBatchSize = Math.Min(
+                        batchSize,
+                        records.Count - batchStart);
+
+                    // Build:
+                    // (?, ?, ?),
+                    // (?, ?, ?),
+                    // (?, ?, ?)
+                    var valuesPart = string.Join(
+                        ", ",
+                        Enumerable.Range(0, currentBatchSize)
+                            .Select(_ =>
+                                "(" + string.Join(
+                                    ", ",
+                                    Enumerable.Repeat("?", columns.Count)) + ")"));
+
+                    var commandText =
+                        $"{insertPart}VALUES {valuesPart}";
+
                     using (var command = connection.CreateCommand())
                     {
-                        command.CommandText = input.Query;
+                        command.CommandText = commandText;
                         command.CommandTimeout = options.CommandTimeoutSeconds;
 
-                        foreach (var column in columns)
+                        for (var i = 0; i < currentBatchSize; i++)
                         {
-                            var parameter = command.CreateParameter();
+                            var record = records[batchStart + i];
 
-                            if (record.TryGetValue(column, out var value))
+                            foreach (var column in columns)
                             {
-                                parameter.Value = value ?? DBNull.Value;
-                            }
-                            else
-                            {
-                                parameter.Value = DBNull.Value;
-                            }
+                                var parameter = command.CreateParameter();
 
-                            command.Parameters.Add(parameter);
+                                if (record.TryGetValue(column, out var value))
+                                {
+                                    parameter.Value = value ?? DBNull.Value;
+                                }
+                                else
+                                {
+                                    parameter.Value = DBNull.Value;
+                                }
+
+                                command.Parameters.Add(parameter);
+                            }
                         }
 
-                        totalAffectedRows += await command.ExecuteNonQueryAsync(cancellationToken)
+                        await command.ExecuteNonQueryAsync(cancellationToken)
                             .ConfigureAwait(false);
                     }
+
+                    // Since this is an INSERT, if ExecuteNonQueryAsync()
+                    // succeeds, all records in this batch were inserted.
+                    totalAffectedRows += currentBatchSize;
                 }
             }
 
